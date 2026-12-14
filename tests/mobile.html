@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Laya Clock · mobile browser checks</title>
+  <style>
+    body{font:16px/1.45 system-ui;margin:16px;color:#111;background:#fff}
+    iframe{display:block;border:0;outline:1px solid #888;margin:16px 0}
+    output{display:block;white-space:pre-wrap} h1{font-size:1.4rem}
+  </style>
+</head>
+<body>
+  <h1>Mobile browser checks</h1>
+  <output id="results" role="status">Running…</output>
+  <iframe id="phone" title="Practice clock at phone width" allow="autoplay"></iframe>
+  <script>
+    const frame = document.getElementById('phone');
+    const results = document.getElementById('results');
+    const viewportSizes = [[320,568], [360,800], [390,844], [412,915], [768,1024], [844,390]];
+    const app = location.search === '?preview' ? './index.html' : '../index.html';
+    function assert(condition, detail) { if (!condition) throw Error(detail); }
+    function setField(doc, id, value, event = 'change') {
+      const field = doc.getElementById(id);
+      field.value = value;
+      field.dispatchEvent(new Event(event, {bubbles: true}));
+    }
+    frame.addEventListener('load', async () => {
+      const doc = frame.contentDocument;
+      const report = [];
+      for (const [width, height] of viewportSizes) {
+        try {
+          frame.style.width = width + 'px';
+          frame.style.height = height + 'px';
+          await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const viewport = doc.documentElement.clientWidth;
+          assert(frame.contentWindow.innerWidth === width, 'Viewport width mismatch');
+          assert(doc.documentElement.scrollWidth <= viewport, 'Horizontal page overflow');
+          for (const control of doc.querySelectorAll('input,select,button')) {
+            const r = control.getBoundingClientRect();
+            assert(r.left >= 0 && r.right <= viewport + 1, control.id + ' crosses the viewport');
+            assert(r.width >= 44 && r.height >= 44, control.id + ' is below 44px');
+          }
+          const wheel = doc.getElementById('wheel').getBoundingClientRect();
+          assert(wheel.width > 180 && Math.abs(wheel.width - wheel.height) < 1, 'Wheel geometry changed');
+          setField(doc, 'tala', '8');
+          setField(doc, 'nadai', '3');
+          setField(doc, 'speed', '2');
+          setField(doc, 'motif', '6');
+          setField(doc, 'phraseOffset', '2');
+          setField(doc, 'custom', 'Ta . Ki', 'input');
+          const step = doc.getElementById('step'), reset = doc.getElementById('reset');
+          step.click(); step.click(); step.click();
+          assert(doc.getElementById('readout').textContent.includes('full cycle 4/48'), 'Step failed');
+          assert(doc.getElementById('phraseReadout').textContent.includes('silence · unit 2/3'), 'Phrase offset or silence failed');
+          reset.click();
+          assert(doc.getElementById('readout').textContent.includes('SAMAM'), 'Reset failed');
+          report.push('PASS ' + width + ' × ' + height + ' — controls, wheel, phrase, step and reset');
+        } catch (error) {
+          report.push('FAIL ' + width + ' × ' + height + ' — ' + error.message);
+        }
+      }
+      frame.style.width = '390px';
+      frame.style.height = '844px';
+      results.textContent = report.join('\n');
+    }, {once:true});
+    frame.src = app;
+  </script>
+</body>
+</html>

@@ -1,0 +1,197 @@
+import {convert,encode} from './convert.mjs'
+import {presets,talas,accent} from './presets.mjs'
+const shared=presets('n')
+let pointer=-1,speed=1
+
+import {parse,pads,drum,wave,recover,draft} from './rhythm.mjs'
+const $=x=>document.getElementById(x),s=$('score'),msg=x=>$('msg').textContent=x,keys=['score','n','tala','bpm'],all=[...keys,'name','notes'],data=(ks=all)=>Object.fromEntries(ks.map(k=>[k,$(k).value]))
+let ac,score,timer,bus,history=[],prior='',takes=[],dirty=false,bank={}
+function button(parent,label,fn){
+ let b=document.createElement('button');b.textContent=label;b.onclick=fn;$(parent).append(b);return b
+}
+function stop(){
+ clearInterval(timer);if(bus)bus.disconnect();bus=null
+ $('play').textContent='▶ Play';$('timeline').querySelector('.active')?.classList.remove('active')
+}
+function fraction(v){
+ for(let d=1;d<=432;d++)if(Math.abs(v*d-Math.round(v*d))<1e-6)return d===1?String(v):(v>=1?Math.floor(v)+' ':'')+Math.round((v%1)*d)+'/'+d
+}
+function render(){
+ pointer=-1;preview();$('notation').textContent=s.value||'Convert a draft or tap a stroke below';stop();msg('');score=null;$('timeline').replaceChildren();$('total').textContent=''
+ try{
+  if(!$('bpm').value||!$('bpm').checkValidity())throw Error('Enter 20–240 beats per minute.')
+  let p=parse(s.value,+$('n').value)
+  if(p.events.length>3000)throw Error('Split this entry into takes of up to 3,000 strokes.')
+  score=p
+  for(let [i,e] of p.events.entries()){
+   let b=button('timeline',e.rest?'Rest':e.word,()=>{select(i)})
+   let t=document.createElement('small');t.textContent=fraction(e.length)+' beat'+(e.length>1?'s':'');b.append(t)
+  }
+  $('total').textContent=fraction(p.beats)+(p.beats===1?' beat · ':' beats · ')+(p.beats*60/+$('bpm').value).toFixed(2)+' s'
+  if(p.events.some(e=>e.word==='?'))msg('Tap each ? tile and choose a pad. Unassigned strokes are silent.')
+ }catch(e){msg(e.message)}
+ mode()
+ $('save').disabled=$('export').disabled=$('play').disabled=!score?.beats
+}
+function changed(){
+ if(prior!==s.value){history.push(prior);if(history.length>100)history.shift();prior=s.value}
+ dirty=true;render()
+}
+for(let k of all)$(k).oninput=changed
+$('undo').onclick=()=>{if(history.length){prior=s.value=history.pop();dirty=true;render()}}
+function preview(){
+ const draft=convert($('raw').value,+$('n').value),box=$('preview')
+ box.replaceChildren()
+ if(draft.ok)box.textContent=draft.clean
+ else for(let item of draft.pieces){
+  const span=document.createElement(item.bad?'mark':'span')
+  span.textContent=item.text
+  box.append(span,' ')
+ }
+ if(!draft.pieces.length)box.textContent='Recognized strokes appear here'
+ $('convert').disabled=!draft.ok
+ $('check').textContent=draft.ok?'Ready to convert':draft.pieces.some(x=>x.bad)?'Correct the highlighted text above':'Enter strokes or use the pads below'
+ return draft
+}
+$('raw').oninput=preview
+$('convert').onclick=()=>{
+ let d=preview()
+ if(!d.ok)return
+ pointer=-1;speed=1;s.value=d.clean;changed()
+}
+function mode(){
+ for(let [i,b] of [...$('timeline').children].entries())b.classList.toggle('selected',i===pointer)
+ for(let b of $('speed').children)b.setAttribute('aria-pressed',+b.dataset.speed===speed)
+ $('mode').textContent=pointer<0?'Adding at end':'Editing tile '+(pointer+1)
+ $('del').disabled=$('clear').disabled=!score?.events.length
+ $('undo').disabled=!history.length
+}
+function select(i){
+ pointer=i;speed=score?.events[i]?.speed??1;mode()
+}
+function commit(events){
+ if(events.length>3000)return msg('Save this take and start a new one.')
+ pointer=-1;s.value=encode(events);changed()
+}
+function put(word){
+ if(!score)return
+ let events=score.events.slice()
+ events.splice(pointer<0?events.length:pointer,1,{word,speed})
+ commit(events)
+}
+$('del').onclick=()=>{
+ let events=score.events.slice()
+ events.splice(pointer,1);commit(events)
+}
+$('clear').onclick=()=>{speed=1;commit([])}
+$('end').onclick=()=>select(-1)
+for(let [i,x] of [.25,.5,1,2,4].entries()){
+ let b=button('speed',['¼','½','1','2','4'][i]+'×',()=>{
+  speed=x
+  if(pointer>=0){
+   let at=pointer,events=score.events.slice()
+   events[at]={...events[at],speed};commit(events);select(at)
+  }else mode()
+ })
+ b.dataset.speed=x
+}
+for(let [k,v] of Object.entries({'1 unit':'.','1 beat':'R1','½':'R1/2','¼':'R1/4','⅛':'R1/8'}))button('rest',k,()=>put(v))
+function audio(){ac??=new AudioContext();ac.resume()}
+function hit(id,t,out){
+ let source=ac.createBufferSource()
+ if(!bank[id]){let a=drum(id);bank[id]=ac.createBuffer(1,a.length,48000);bank[id].copyToChannel(a,0)}
+ source.buffer=bank[id];source.connect(out);source.start(t)
+}
+pads.forEach((p,i)=>button('pads',p,()=>{put(p);audio();hit(i,ac.currentTime,ac.destination)}))
+$('stop').onclick=stop
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
+$('play').onclick=()=>{
+ if(bus)return stop()
+ if(!score?.beats){if(score)msg('Enter a stroke first.');return}
+ audio();bus=ac.createGain();bus.connect(ac.destination);$('play').textContent='Playing'
+ const start=ac.currentTime+.06,k=60/+$('bpm').value,{events,beats}=score
+ let cycle=0,index=0,beat=0,last,n=+$('n').value
+ function tick(){
+  let now=(ac.currentTime-start)/k,horizon=now+.13/k
+  if(!$('loop').checked&&now>=beats)return stop()
+  while((!cycle||$('loop').checked)&&cycle*beats+events[index].start<horizon){
+   let e=events[index],t=start+k*(cycle*beats+e.start)
+   if(e.id!=null&&t>=ac.currentTime-.02)hit(e.id,t,bus)
+   if(++index===events.length){index=0;cycle++}
+  }
+  while(beat/n<horizon&&($('loop').checked||beat/n<beats-1e-10)){
+   if($('click').checked){
+    let kind=accent($('tala').value,beat,n),o=ac.createOscillator(),g=ac.createGain(),t=start+k*beat/n;o.frequency.value={sub:580,beat:1000,anga:1230,samam:1550}[kind]
+    g.gain.setValueAtTime(kind==='sub'?.045:.15,t);g.gain.exponentialRampToValueAtTime(.001,t+.035);o.connect(g).connect(bus);o.start(t);o.stop(t+.04)
+   }
+   beat++
+  }
+  let i=events.findLastIndex(e=>e.start<=now%beats),tile=$('timeline').children[i]
+  if(tile&&tile!==last){last?.classList.remove('active');tile.classList.add('active');last=tile
+   let box=$('timeline');box.scrollTop=tile.offsetTop-box.offsetTop-box.clientHeight/2
+  }
+  if(now>=0)$('play').textContent='Beat '+(1+Math.floor(now)%parseInt($('tala').value,10))
+ }
+ timer=setInterval(tick,20);tick()
+}
+function list(){
+ $('saved').length=1;takes.forEach((d,i)=>$('saved').add(new Option((d.name||'Untitled')+' · '+d.date,i)))
+}
+try{takes=JSON.parse(localStorage.layaTakes||'[]');list()}catch{takes=[]}
+$('save').onclick=()=>{
+ if(!s.value.trim())return msg('Enter notation first.')
+ takes.unshift({...data(),date:new Date().toLocaleString()})
+ try{localStorage.layaTakes=JSON.stringify(takes);list();dirty=false;$('state').textContent='Take saved in this browser · '+takes[0].date}
+ catch{takes.shift();msg('Browser storage unavailable. Export a WAV backup.')}
+}
+function open(d){
+ if(d.score){
+  let normalized=convert(d.score,+d.n)
+  if(!normalized.ok){
+   $('raw').value=d.score;preview();$('raw').focus()
+   $('voiceStatus').textContent='Review this take before converting. Replace each ? with a stroke.'
+   return
+  }
+  d.score=normalized.clean
+ }
+ if(dirty&&!confirm('Replace unsaved changes?'))return
+ for(let k of all)$(k).value=d[k]??''
+ shared.save();speed=1;history=[];prior=s.value;dirty=!d.date;render();$('state').textContent=d.date?'Saved take · '+d.date:'New take · saved in this browser when you tap Save take'
+}
+$('new').onclick=()=>open({...data(keys),score:''})
+$('saved').onchange=e=>{if(e.target.value!=='')open(takes[e.target.value]);e.target.value=''}
+$('export').onclick=()=>{
+ if(!score?.beats)return msg('Check notation before exporting.')
+ if(score.events.some(e=>e.word==='?'))return msg('Replace each ? before exporting.')
+ try{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([wave(score,+$('bpm').value,data(keys))],{type:'audio/wav'}));a.download=($('name').value||'Laya')+'.wav';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}catch(e){msg(e.message)}
+}
+$('import').onclick=()=>$('file').click()
+$('file').onchange=async e=>{
+ let f=e.target.files[0];e.target.value='';if(!f)return
+ try{
+  if(f.size>64000000)throw Error('Use a smaller clip.')
+  let b=await f.arrayBuffer(),d=recover(b)
+  if(d){
+   if(typeof d.score!=='string'||d.score.length>60000||!['3','4','5','7','9'].includes(d.n)||!talas.some(t=>t.key===d.tala)||!(+d.bpm>=20&&+d.bpm<=240))throw Error('Invalid score.')
+   return open({...Object.fromEntries(keys.map(k=>[k,d[k]])),name:f.name})
+  }
+  audio();let buf=await ac.decodeAudioData(b)
+  if(buf.duration>90)throw Error('Use a clip up to 90 seconds.')
+  if(!$('bpm').checkValidity()||!+$('bpm').value)throw Error('Set tempo first.')
+  $('raw').value=draft(buf.getChannelData(0),buf.sampleRate,+$('bpm').value,+$('n').value)
+  preview();$('raw').focus();$('voiceStatus').textContent='Replace each detected attack (?) with a stroke.'
+ }catch(e){msg(e.message)}
+}
+$('dictate').onclick=()=>{
+ stop();let R=window.SpeechRecognition||window.webkitSpeechRecognition
+ const say=x=>$('voiceStatus').textContent=x
+ if(!R){say('Use your keyboard microphone, then review the words.');$('raw').focus();return}
+ let r=new R();r.lang=$('lang').value;r.onresult=e=>{
+  $('raw').value+=(' '+e.results[0][0].transcript.replace(/[.,!?]/g,''))
+  preview();say('Review the words before converting.')
+ }
+ r.onerror=()=>say('Dictation unavailable. Use the keyboard microphone.')
+ r.start();say('Listening…')
+}
+window.addEventListener('pageshow',()=>{shared.apply();render()})
+render()
