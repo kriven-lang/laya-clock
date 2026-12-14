@@ -37,12 +37,12 @@ export function drum(id,rate=48000){
  }
  return a
 }
-export function wave(score,bpm,data){
+export function wave(score,bpm,data,sample=id=>drum(id)){
  const rate=48000,k=rate*60/bpm,count=Math.round(score.beats*k)
  if(count>rate*180)throw Error('Export up to three minutes at once.')
  let mix=new Float32Array(count),bank={}
  for(let e of score.events)if(e.id!=null){
-  let a=bank[e.id]??=drum(e.id),off=Math.round(k*e.start)
+  let a=bank[e.id]??=sample(e.id),off=Math.round(k*e.start)
   for(let i=0;i<a.length&&i+off<count;i++)mix[off+i]+=a[i]
  }
  let meta=new TextEncoder().encode(JSON.stringify(data)),end=44+3*count+count%2,b=new ArrayBuffer(end+8+meta.length+meta.length%2),v=new DataView(b),bytes=new Uint8Array(b)

@@ -1,17 +1,20 @@
 import {convert,encode} from './convert.mjs'
 import {presets,talas,accent} from './presets.mjs'
-const shared=presets('n')
+const shared=presets('nadai')
+window.angaAccent=accent
+if(matchMedia('(max-width:880px)').matches)document.querySelector('.draft').open=false
 let pointer=-1,speed=1
 
 import {parse,pads,drum,wave,recover,draft} from './rhythm.mjs'
-const $=x=>document.getElementById(x),s=$('score'),msg=x=>$('msg').textContent=x,keys=['score','n','tala','bpm'],all=[...keys,'name','notes'],data=(ks=all)=>Object.fromEntries(ks.map(k=>[k,$(k).value]))
+const $=x=>document.getElementById(x==='n'?'nadai':x==='speed'?'rates':x),s=$('score'),msg=x=>$('msg').textContent=x,keys=['score','n','tala','bpm'],all=[...keys,'name','notes'],data=(ks=all)=>Object.fromEntries(ks.map(k=>[k,$(k).value]))
 let ac,score,timer,bus,history=[],prior='',takes=[],dirty=false,bank={}
 function button(parent,label,fn){
  let b=document.createElement('button');b.textContent=label;b.onclick=fn;$(parent).append(b);return b
 }
 function stop(){
+ if(bus)window.moveTo(0)
  clearInterval(timer);if(bus)bus.disconnect();bus=null
- $('play').textContent='▶ Play';$('timeline').querySelector('.active')?.classList.remove('active')
+ $('play').textContent='▶ Play korvai';$('timeline').querySelector('.active')?.classList.remove('active')
 }
 function fraction(v){
  for(let d=1;d<=432;d++)if(Math.abs(v*d-Math.round(v*d))<1e-6)return d===1?String(v):(v>=1?Math.floor(v)+' ':'')+Math.round((v%1)*d)+'/'+d
@@ -96,24 +99,60 @@ for(let [i,x] of [.25,.5,1,2,4].entries()){
  b.dataset.speed=x
 }
 for(let [k,v] of Object.entries({'1 unit':'.','1 beat':'R1','½':'R1/2','¼':'R1/4','⅛':'R1/8'}))button('rest',k,()=>put(v))
+
 function audio(){ac??=new AudioContext();ac.resume()}
+const defaults='tha ka dhi na ta ki ki dhum thom nam dhin chaapu dhin gumki'.split(' ')
+let assignment=defaults.slice(),recordings={}
+const credit='Harishankar V Menon, mridangam. Recordings (c) Arthur Carabott 2022. CC BY-SA. https://github.com/yaxu/mrid . Mono conversion, compression, trimming and sequencing.'
+const take=ks=>({...data(ks),assignment,credit})
+function pcm(id){
+ return recordings[assignment[id]]||drum(id)
+}
 function hit(id,t,out){
  let source=ac.createBufferSource()
- if(!bank[id]){let a=drum(id);bank[id]=ac.createBuffer(1,a.length,48000);bank[id].copyToChannel(a,0)}
+ if(!bank[id]){let a=pcm(id);bank[id]=ac.createBuffer(1,a.length,48000);bank[id].copyToChannel(a,0)}
  source.buffer=bank[id];source.connect(out);source.start(t)
 }
+function restoreMap(values){
+ assignment=defaults.map((x,i)=>Object.hasOwn(recordings,values?.[i])?values[i]:x)
+ bank={}
+ for(let [i,sel] of Array.from($('assign').querySelectorAll('select')).entries())sel.value=assignment[i]
+}
+async function loadKit(){
+ const {default:encoded}=await import('./strokes.mjs')
+ const decoder=new OfflineAudioContext(1,1,48000)
+ const decoded=await Promise.all(Object.entries(encoded).map(async ([key,data])=>{
+  const buffer=await decoder.decodeAudioData(Uint8Array.from(atob(data),c=>c.charCodeAt(0)).buffer)
+  let raw=buffer.getChannelData(0),start=Math.max(0,raw.findIndex(x=>Math.abs(x)>.03)-48)
+  return [key,raw.slice(start).map(x=>x*.72)]
+ }))
+ recordings=Object.fromEntries(decoded)
+ bank={}
+ for(const [i,word] of pads.entries()){
+  const label=document.createElement('label'),sel=document.createElement('select')
+  label.textContent=word;label.append(sel);$('assign').append(label)
+  for(let name of Object.keys(recordings).sort())sel.add(new Option(name,name))
+  sel.value=assignment[i]
+  sel.onchange=()=>{
+   stop();assignment[i]=sel.value;delete bank[i];dirty=true;audio();hit(i,ac.currentTime,ac.destination)
+  }
+ }
+ $('tone').textContent='Mridangam · recorded strokes'
+}
+window.endJournal=stop
+loadKit().catch(()=>{$('tone').textContent='Recordings unavailable · synthetic fallback'})
 pads.forEach((p,i)=>button('pads',p,()=>{put(p);audio();hit(i,ac.currentTime,ac.destination)}))
 $('stop').onclick=stop
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
 $('play').onclick=()=>{
  if(bus)return stop()
  if(!score?.beats){if(score)msg('Enter a stroke first.');return}
- audio();bus=ac.createGain();bus.connect(ac.destination);$('play').textContent='Playing'
+ window.stopPractice();audio();bus=ac.createGain();bus.connect(ac.destination);$('play').textContent='Playing'
  const start=ac.currentTime+.06,k=60/+$('bpm').value,{events,beats}=score
  let cycle=0,index=0,beat=0,last,n=+$('n').value
  function tick(){
   let now=(ac.currentTime-start)/k,horizon=now+.13/k
-  if(!$('loop').checked&&now>=beats)return stop()
+  if(!$('loop').checked&&now>=beats){clearInterval(timer);const tail=bus;stopAfterTail(tail);return}
   while((!cycle||$('loop').checked)&&cycle*beats+events[index].start<horizon){
    let e=events[index],t=start+k*(cycle*beats+e.start)
    if(e.id!=null&&t>=ac.currentTime-.02)hit(e.id,t,bus)
@@ -130,9 +169,14 @@ $('play').onclick=()=>{
   if(tile&&tile!==last){last?.classList.remove('active');tile.classList.add('active');last=tile
    let box=$('timeline');box.scrollTop=tile.offsetTop-box.offsetTop-box.clientHeight/2
   }
+  if(i>=0&&now>=0)window.followScore(now,events,i)
   if(now>=0)$('play').textContent='Beat '+(1+Math.floor(now)%parseInt($('tala').value,10))
  }
  timer=setInterval(tick,20);tick()
+}
+function stopAfterTail(tail){
+ bus=null;stop();window.moveTo(0)
+ setTimeout(()=>tail.disconnect(),1200)
 }
 function list(){
  $('saved').length=1;takes.forEach((d,i)=>$('saved').add(new Option((d.name||'Untitled')+' · '+d.date,i)))
@@ -140,7 +184,7 @@ function list(){
 try{takes=JSON.parse(localStorage.layaTakes||'[]');list()}catch{takes=[]}
 $('save').onclick=()=>{
  if(!s.value.trim())return msg('Enter notation first.')
- takes.unshift({...data(),date:new Date().toLocaleString()})
+ takes.unshift({...take(),assignment:assignment.slice(),date:new Date().toLocaleString()})
  try{localStorage.layaTakes=JSON.stringify(takes);list();dirty=false;$('state').textContent='Take saved in this browser · '+takes[0].date}
  catch{takes.shift();msg('Browser storage unavailable. Export a WAV backup.')}
 }
@@ -156,14 +200,14 @@ function open(d){
  }
  if(dirty&&!confirm('Replace unsaved changes?'))return
  for(let k of all)$(k).value=d[k]??''
- shared.save();speed=1;history=[];prior=s.value;dirty=!d.date;render();$('state').textContent=d.date?'Saved take · '+d.date:'New take · saved in this browser when you tap Save take'
+ restoreMap(d.assignment);shared.save();window.moveTo(0);speed=1;history=[];prior=s.value;dirty=!d.date;render();$('state').textContent=d.date?'Saved take · '+d.date:'New take · saved in this browser when you tap Save take'
 }
 $('new').onclick=()=>open({...data(keys),score:''})
 $('saved').onchange=e=>{if(e.target.value!=='')open(takes[e.target.value]);e.target.value=''}
 $('export').onclick=()=>{
  if(!score?.beats)return msg('Check notation before exporting.')
  if(score.events.some(e=>e.word==='?'))return msg('Replace each ? before exporting.')
- try{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([wave(score,+$('bpm').value,data(keys))],{type:'audio/wav'}));a.download=($('name').value||'Laya')+'.wav';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}catch(e){msg(e.message)}
+ try{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([wave(score,+$('bpm').value,take(keys),pcm)],{type:'audio/wav'}));a.download=($('name').value||'Laya')+'.wav';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}catch(e){msg(e.message)}
 }
 $('import').onclick=()=>$('file').click()
 $('file').onchange=async e=>{
@@ -173,7 +217,7 @@ $('file').onchange=async e=>{
   let b=await f.arrayBuffer(),d=recover(b)
   if(d){
    if(typeof d.score!=='string'||d.score.length>60000||!['3','4','5','7','9'].includes(d.n)||!talas.some(t=>t.key===d.tala)||!(+d.bpm>=20&&+d.bpm<=240))throw Error('Invalid score.')
-   return open({...Object.fromEntries(keys.map(k=>[k,d[k]])),name:f.name})
+   return open({assignment:d.assignment,...Object.fromEntries(keys.map(k=>[k,d[k]])),name:f.name})
   }
   audio();let buf=await ac.decodeAudioData(b)
   if(buf.duration>90)throw Error('Use a clip up to 90 seconds.')
@@ -193,5 +237,5 @@ $('dictate').onclick=()=>{
  r.onerror=()=>say('Dictation unavailable. Use the keyboard microphone.')
  r.start();say('Listening…')
 }
-window.addEventListener('pageshow',()=>{shared.apply();render()})
+window.addEventListener('pageshow',()=>{shared.apply();window.moveTo(0);render()})
 render()
