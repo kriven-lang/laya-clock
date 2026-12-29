@@ -1,5 +1,7 @@
 import {convert,encode} from './convert.mjs'
 import {presets,talas,accent} from './presets.mjs'
+import {beatClock,holdToRepeat} from './tempo.mjs'
+import {pitchLabel,pitchRate,validPitch,naturalStep,tuneBuffer} from './tuning.mjs'
 const shared=presets('nadai')
 window.angaAccent=accent
 if(matchMedia('(max-width:880px)').matches)document.querySelector('.draft').open=false
@@ -11,7 +13,10 @@ let ac,score,timer,bus,history=[],prior='',takes=[],dirty=false,bank={}
 function button(parent,label,fn){
  let b=document.createElement('button');b.textContent=label;b.onclick=fn;$(parent).append(b);return b
 }
+let retime
 function stop(){
+ retime=null
+ queued.clear()
  if(bus)window.moveTo(0)
  clearInterval(timer);if(bus)bus.disconnect();bus=null
  $('play').textContent='▶ Play korvai';$('timeline').querySelector('.active')?.classList.remove('active')
@@ -30,7 +35,7 @@ function render(){
    let b=button('timeline',e.rest?'Rest':e.word,()=>{select(i)})
    let t=document.createElement('small');t.textContent=fraction(e.length)+' beat'+(e.length>1?'s':'');b.append(t)
   }
-  $('total').textContent=fraction(p.beats)+(p.beats===1?' beat · ':' beats · ')+(p.beats*60/+$('bpm').value).toFixed(2)+' s'
+  updateDuration()
   if(p.events.some(e=>e.word==='?'))msg('Tap each ? tile and choose a pad. Unassigned strokes are silent.')
  }catch(e){msg(e.message)}
  mode()
@@ -40,7 +45,30 @@ function changed(){
  if(prior!==s.value){history.push(prior);if(history.length>100)history.shift();prior=s.value}
  dirty=true;render()
 }
-for(let k of all)$(k).oninput=changed
+// Tempo has its own live path. Rebuilding the score would stop playback.
+for(let k of all)if(k!=='bpm')$(k).oninput=changed
+const tempoButtons=document.querySelectorAll('[data-tempo]')
+const bpmField=$('bpm')
+function updateDuration(){
+ if(score)$('total').textContent=fraction(score.beats)+(score.beats===1?' beat · ':' beats · ')+(score.beats*60/+bpmField.value).toFixed(2)+' s'
+}
+function showTempo(){
+ const bpm=+bpmField.value
+ $('liveBpm').textContent=bpm+' BPM'
+ for(const b of tempoButtons)b.disabled=+b.dataset.tempo<0?bpm<=20:bpm>=240
+}
+for(const b of tempoButtons)holdToRepeat(b,()=>{
+ const next=(+bpmField.value||65)+Number(b.dataset.tempo)
+ bpmField.value=Math.min(240,Math.max(20,+next.toFixed(6)))
+ bpmField.dispatchEvent(new Event('change',{bubbles:true}))
+})
+bpmField.addEventListener('change',()=>{
+ showTempo()
+ retime?.(+bpmField.value)
+ updateDuration()
+ if(s.value)dirty=true
+})
+showTempo()
 $('undo').onclick=()=>{if(history.length){prior=s.value=history.pop();dirty=true;render()}}
 function preview(){
  const draft=convert($('raw').value,+$('n').value),box=$('preview')
@@ -103,15 +131,54 @@ for(let [k,v] of Object.entries({'1 unit':'.','1 beat':'R1','½':'R1/2','¼':'R1
 function audio(){ac??=new AudioContext();ac.resume()}
 const defaults='tha ka dhi na ta ki ki dhum thom nam dhin chaapu dhin gumki'.split(' ')
 let assignment=defaults.slice(),recordings={}
-const credit='Harishankar V Menon, mridangam. Recordings (c) Arthur Carabott 2022. CC BY-SA. https://github.com/yaxu/mrid . Mono conversion, compression, trimming and sequencing.'
-const take=ks=>({...data(ks),assignment,credit})
+const credit='Harishankar V Menon, mridangam. Recordings (c) Arthur Carabott 2022. CC BY-SA. https://github.com/yaxu/mrid . Mono conversion, compression, trimming, pitch adjustment and sequencing.'
+const take=ks=>({...data(ks),assignment:assignment.slice(),pitch,credit})
+let pitch=null
+const queued=new Map()
+const rate=()=>pitchRate(pitch,!!recordings.nam)
+function setPitch(value,edited=false){
+ pitch=validPitch(value)?value:null
+ const slider=$('pitch'),index=pitch??naturalStep
+ slider.value=index
+ slider.setAttribute('aria-valuetext',pitchLabel(pitch))
+ $('pitchLabel').textContent=pitchLabel(pitch)
+ $('lowerPitch').disabled=index===0
+ $('raisePitch').disabled=index===+slider.max
+ $('original').disabled=pitch===null
+ // Retune only notes waiting to start in the lookahead window.
+ for(const [source,t] of queued)if(t>ac.currentTime)source.playbackRate.value=rate()
+ if(edited&&s.value)dirty=true
+}
+$('pitch').oninput=e=>setPitch(+e.target.value,true)
+$('lowerPitch').onclick=()=>setPitch(+$('pitch').value-1,true)
+$('raisePitch').onclick=()=>setPitch(+$('pitch').value+1,true)
+$('original').onclick=()=>setPitch(null,true)
+$('hear').onclick=()=>{
+ audio()
+ const source=ac.createBufferSource()
+ source.buffer=makeBuffer(ac,recordings.nam||drum(pads.indexOf('Nam')))
+ source.playbackRate.value=rate()
+ source.connect(ac.destination)
+ source.start()
+}
+setPitch(naturalStep)
 function pcm(id){
  return recordings[assignment[id]]||drum(id)
 }
+function makeBuffer(context,a){
+ const buffer=context.createBuffer(1,a.length,48000)
+ buffer.copyToChannel(a,0)
+ return buffer
+}
 function hit(id,t,out){
- let source=ac.createBufferSource()
- if(!bank[id]){let a=pcm(id);bank[id]=ac.createBuffer(1,a.length,48000);bank[id].copyToChannel(a,0)}
- source.buffer=bank[id];source.connect(out);source.start(t)
+ const source=ac.createBufferSource()
+ source.buffer=bank[id]??=makeBuffer(ac,pcm(id))
+ source.playbackRate.value=rate()
+ if(t>ac.currentTime){
+  queued.set(source,t)
+  source.onended=()=>queued.delete(source)
+ }
+ source.connect(out);source.start(t)
 }
 function restoreMap(values){
  assignment=defaults.map((x,i)=>Object.hasOwn(recordings,values?.[i])?values[i]:x)
@@ -148,19 +215,24 @@ $('play').onclick=()=>{
  if(bus)return stop()
  if(!score?.beats){if(score)msg('Enter a stroke first.');return}
  window.stopPractice();audio();bus=ac.createGain();bus.connect(ac.destination);$('play').textContent='Playing'
- const start=ac.currentTime+.06,k=60/+$('bpm').value,{events,beats}=score
+ const start=ac.currentTime+.06,clock=beatClock(start,+bpmField.value),{events,beats}=score
+ let scheduledUntil=start
+ retime=bpm=>clock.change(ac.currentTime,scheduledUntil,bpm)
  let cycle=0,index=0,beat=0,last,n=+$('n').value
  function tick(){
-  let now=(ac.currentTime-start)/k,horizon=now+.13/k
+  const time=ac.currentTime,now=clock.position(time)
+  scheduledUntil=time+.13
+  const horizon=clock.position(scheduledUntil)
+  for(const [source,t] of queued)if(t<=time)queued.delete(source)
   if(!$('loop').checked&&now>=beats){clearInterval(timer);const tail=bus;stopAfterTail(tail);return}
   while((!cycle||$('loop').checked)&&cycle*beats+events[index].start<horizon){
-   let e=events[index],t=start+k*(cycle*beats+e.start)
+   let e=events[index],t=clock.timeFor(cycle*beats+e.start)
    if(e.id!=null&&t>=ac.currentTime-.02)hit(e.id,t,bus)
    if(++index===events.length){index=0;cycle++}
   }
   while(beat/n<horizon&&($('loop').checked||beat/n<beats-1e-10)){
    if($('click').checked){
-    let kind=accent($('tala').value,beat,n),o=ac.createOscillator(),g=ac.createGain(),t=start+k*beat/n;o.frequency.value={sub:580,beat:1000,anga:1230,samam:1550}[kind]
+    let kind=accent($('tala').value,beat,n),o=ac.createOscillator(),g=ac.createGain(),t=clock.timeFor(beat/n);o.frequency.value={sub:580,beat:1000,anga:1230,samam:1550}[kind]
     g.gain.setValueAtTime(kind==='sub'?.045:.15,t);g.gain.exponentialRampToValueAtTime(.001,t+.035);o.connect(g).connect(bus);o.start(t);o.stop(t+.04)
    }
    beat++
@@ -184,7 +256,7 @@ function list(){
 try{takes=JSON.parse(localStorage.layaTakes||'[]');list()}catch{takes=[]}
 $('save').onclick=()=>{
  if(!s.value.trim())return msg('Enter notation first.')
- takes.unshift({...take(),assignment:assignment.slice(),date:new Date().toLocaleString()})
+ takes.unshift({...take(),date:new Date().toLocaleString()})
  try{localStorage.layaTakes=JSON.stringify(takes);list();dirty=false;$('state').textContent='Take saved in this browser · '+takes[0].date}
  catch{takes.shift();msg('Browser storage unavailable. Export a WAV backup.')}
 }
@@ -200,14 +272,28 @@ function open(d){
  }
  if(dirty&&!confirm('Replace unsaved changes?'))return
  for(let k of all)$(k).value=d[k]??''
- restoreMap(d.assignment);shared.save();window.moveTo(0);speed=1;history=[];prior=s.value;dirty=!d.date;render();$('state').textContent=d.date?'Saved take · '+d.date:'New take · saved in this browser when you tap Save take'
+ restoreMap(d.assignment);setPitch(d.pitch);showTempo();shared.save();window.moveTo(0);speed=1;history=[];prior=s.value;dirty=!d.date;render();$('state').textContent=d.date?'Saved take · '+d.date:'New take · saved in this browser when you tap Save take'
 }
-$('new').onclick=()=>open({...data(keys),score:''})
+$('new').onclick=()=>open({...data(keys),pitch,score:''})
 $('saved').onchange=e=>{if(e.target.value!=='')open(takes[e.target.value]);e.target.value=''}
-$('export').onclick=()=>{
+$('export').onclick=async()=>{
  if(!score?.beats)return msg('Check notation before exporting.')
  if(score.events.some(e=>e.word==='?'))return msg('Replace each ? before exporting.')
- try{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([wave(score,+$('bpm').value,take(keys),pcm)],{type:'audio/wav'}));a.download=($('name').value||'Laya')+'.wav';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}catch(e){msg(e.message)}
+ // Freeze the take while rendering, even if playback controls change.
+ const pattern=score,meta=take(keys),ratio=rate(),name=$('name').value||'Laya'
+ try{
+  if(pattern.beats*60/+meta.bpm>180)throw Error('Export up to three minutes at once.')
+  $('export').disabled=true
+  const ids=new Set(pattern.events.map(e=>e.id).filter(id=>id!=null))
+  const buffers={},context=new OfflineAudioContext(1,1,48000)
+  for(const id of ids)buffers[id]=makeBuffer(context,pcm(id))
+  for(const id of ids)buffers[id]=await tuneBuffer(buffers[id],ratio)
+  const wav=wave(pattern,+meta.bpm,meta,id=>buffers[id])
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}))
+  a.download=name+'.wav';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+ }catch(e){msg(e.message)}
+ finally{$('export').disabled=!score?.beats}
 }
 $('import').onclick=()=>$('file').click()
 $('file').onchange=async e=>{
@@ -217,7 +303,7 @@ $('file').onchange=async e=>{
   let b=await f.arrayBuffer(),d=recover(b)
   if(d){
    if(typeof d.score!=='string'||d.score.length>60000||!['3','4','5','7','9'].includes(d.n)||!talas.some(t=>t.key===d.tala)||!(+d.bpm>=20&&+d.bpm<=240))throw Error('Invalid score.')
-   return open({assignment:d.assignment,...Object.fromEntries(keys.map(k=>[k,d[k]])),name:f.name})
+   return open({assignment:d.assignment,pitch:d.pitch,...Object.fromEntries(keys.map(k=>[k,d[k]])),name:f.name})
   }
   audio();let buf=await ac.decodeAudioData(b)
   if(buf.duration>90)throw Error('Use a clip up to 90 seconds.')
@@ -237,5 +323,5 @@ $('dictate').onclick=()=>{
  r.onerror=()=>say('Dictation unavailable. Use the keyboard microphone.')
  r.start();say('Listening…')
 }
-window.addEventListener('pageshow',()=>{shared.apply();window.moveTo(0);render()})
+window.addEventListener('pageshow',()=>{shared.apply();showTempo();setPitch(pitch);window.moveTo(0);render()})
 render()

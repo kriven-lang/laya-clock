@@ -25,3 +25,10 @@ Use Free text to type or dictate. Review the standard notation preview, fix high
 
 ## Integrated practice and composition
 The clock, glossary and journal share one page. The previous journal URL redirects to the composer. See SAMPLES.md for audio attribution and share-alike terms. Each saved take and WAV score stores its stroke assignments. Run node --test tests/*.test.mjs to include recording checks.
+
+## Live practice controls
+
+- Tap + or − for one BPM, or hold for continuous changes after 400 ms. Both sets of buttons control the same 20–240 BPM tempo. The metronome and the korvai retain beat position. Audio already scheduled (up to 130 ms) stays in place.
+- The pitch slider tunes new drum hits, leaving ringing strokes, the click and the beat grid alone. Hear Nam previews the reference recording without adding a tile. Original returns to untransposed audio, also the default for older takes. A fresh page starts at 5 kattai (G).
+- The 13 stops use the [South Indian pitch chart](https://karunyamusicals.com/wp-content/uploads/2020/03/FrequencyChartforMusic.pdf) convention from low B (½) to B (7), with 3 (E) directly followed by 4 (F). The recorded Nam resonance near 382.75 Hz is mapped to B3–B4 at A4 = 440 Hz. All samples use the same playback-rate ratio. Changing pitch also changes decay length and timbre.
+- Saved takes and WAV files capture the current tempo and pitch as fixed settings. They do not record a history of live adjustments. The WAV score stores pitch as a zero-based semitone index from the lower B, or null for Original.
